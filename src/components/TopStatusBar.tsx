@@ -70,7 +70,10 @@ export const TopStatusBar: React.FC<TopStatusBarProps> = ({
         <div className="hidden h-5 w-px bg-[#262c3a] sm:block" />
 
         <div className="flex items-center gap-2 min-w-0">
-          <span className="truncate text-sm font-semibold text-[#e2e5ec] max-w-[160px] sm:max-w-[240px]">
+          <span
+            title={songTitle}
+            className="truncate text-sm font-semibold text-[#e2e5ec] max-w-[145px] sm:max-w-[170px] xl:max-w-[225px]"
+          >
             {songTitle}
           </span>
           <span

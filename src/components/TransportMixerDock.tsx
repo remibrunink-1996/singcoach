@@ -32,12 +32,14 @@ interface TransportMixerDockProps {
   hasOriginal: boolean;
   hasVocal: boolean;
   hasChords: boolean;
+  isCustomMode: boolean;
   onTogglePlay: () => void;
   onRestart: () => void;
   onStepBack: () => void;
   onSeek: (timeSec: number) => void;
   onJumpToSection: (section: SongSection, nextSectionStart?: number) => void;
   onToggleSectionLoop: (section: SongSection, nextSectionStart: number) => void;
+  onQuickMarkSection: () => void;
   onClearLoop: () => void;
   onUpdateMixer: (patch: Partial<MixerSettings>) => void;
   onUpdateCalibration: (patch: Partial<CalibrationSettings>) => void;
@@ -55,12 +57,14 @@ export const TransportMixerDock: React.FC<TransportMixerDockProps> = ({
   hasOriginal,
   hasVocal,
   hasChords,
+  isCustomMode,
   onTogglePlay,
   onRestart,
   onStepBack,
   onSeek,
   onJumpToSection,
   onToggleSectionLoop,
+  onQuickMarkSection,
   onClearLoop,
   onUpdateMixer,
   onUpdateCalibration,
@@ -206,6 +210,18 @@ export const TransportMixerDock: React.FC<TransportMixerDockProps> = ({
               </div>
             );
           })}
+
+          {isCustomMode && (
+            <button
+              id="quick-mark-section-btn"
+              type="button"
+              onClick={onQuickMarkSection}
+              title="Voeg een nieuwe oefensectie toe op de huidige afspeeltijd"
+              className="rounded-lg border border-dashed border-[#384359] bg-[#121722] px-2 py-1 text-[11px] font-semibold text-[#9aa4b8] hover:border-[#e6b86a]/60 hover:text-[#e6b86a] cursor-pointer"
+            >
+              + Sectie ({formatTime(currentTime)})
+            </button>
+          )}
 
           {loop.enabled && (
             <button

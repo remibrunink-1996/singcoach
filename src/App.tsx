@@ -14,6 +14,10 @@ import {
 } from './audio/musicTheory';
 import { PitchSmoother } from './audio/pitchSmoother';
 import { PlaybackEngine } from './audio/playbackEngine';
+import {
+  extractMelodyFromAudioBlob,
+  type ExtractionProgress,
+} from './audio/vocalToNotes';
 import { CalibrationModal } from './components/CalibrationModal';
 import { LyricsStage } from './components/LyricsStage';
 import { PitchLaneCanvas, type PitchTrailPoint } from './components/PitchLaneCanvas';
@@ -167,32 +171,42 @@ export function App() {
   const micEngineRef = useRef<MicrophoneEngine | null>(null);
   const smootherRef = useRef<PitchSmoother>(new PitchSmoother(calibration.smoothingFrames));
 
-  // Derive active song (Demo vs Custom MIDI / JSON)
+  // Derive active song (Demo vs Custom MIDI / Extracted / JSON)
   const activeSong: SongData = useMemo(() => {
     if (sourceMode === 'custom' && storedPack) {
+      let base: SongData;
       if (storedPack.midiFile && parsedMidi) {
-        return buildSongDataFromMidi(
+        base = buildSongDataFromMidi(
           parsedMidi,
           storedPack.midiFile.selectedTrackIndex,
           storedPack.midiFile.offsetMs,
         );
+      } else if (storedPack.jsonSong) {
+        base = { ...storedPack.jsonSong, isDemo: false };
+      } else {
+        const fallbackTitle =
+          storedPack.instrumental?.fileName ||
+          storedPack.original?.fileName ||
+          storedPack.vocal?.fileName ||
+          'Eigen nummerpakket (laad audio en doelnoten)';
+        base = {
+          title: fallbackTitle.replace(/\.(mp3|wav|m4a)$/i, ''),
+          bpm: 72,
+          offsetMs: 0,
+          sections: [{ name: 'Start', start: 0 }],
+          notes: [],
+          isDemo: false,
+        };
       }
-      if (storedPack.jsonSong) {
-        return { ...storedPack.jsonSong, isDemo: false };
-      }
-      // Audio-only custom pack without MIDI/JSON yet
-      const fallbackTitle =
-        storedPack.instrumental?.fileName ||
-        storedPack.original?.fileName ||
-        storedPack.vocal?.fileName ||
-        'Eigen nummerpakket (laad MIDI of JSON voor doelnoten)';
+
       return {
-        title: fallbackTitle.replace(/\.(mp3|wav|m4a)$/i, ''),
-        bpm: 100,
-        offsetMs: 0,
-        sections: [{ name: 'Start', start: 0 }],
-        notes: [],
-        isDemo: false,
+        ...base,
+        title: storedPack.title?.trim() ? storedPack.title.trim() : base.title,
+        bpm: storedPack.customBpm ?? base.bpm,
+        sections:
+          storedPack.customSections && storedPack.customSections.length > 0
+            ? storedPack.customSections
+            : base.sections,
       };
     }
     return DEMO_SONG;
@@ -853,6 +867,135 @@ export function App() {
     [storedPack],
   );
 
+  const handlePasteLrcText = useCallback(
+    async (content: string) => {
+      const lines = parseLrc(content);
+      if (lines.length === 0) {
+        throw new Error(
+          'Geen geldige LRC-tijdstempels gevonden (bijv. [00:15.20] Songtekstregel).',
+        );
+      }
+      const base = ensurePackBase();
+      const nextPack: StoredSongPack = {
+        ...base,
+        lrcFile: {
+          fileName: 'Geplakte songtekst (.lrc)',
+          content,
+          offsetMs: base.lrcFile?.offsetMs ?? 0,
+        },
+      };
+      await persistPack(nextPack);
+      if (sourceMode !== 'custom') {
+        setSourceMode('custom');
+        saveActiveSourceMode('custom');
+      }
+    },
+    [ensurePackBase, persistPack, sourceMode],
+  );
+
+  const handleExtractMelodyFromAudio = useCallback(
+    async (
+      role: AudioTrackRole,
+      onProgress: (p: ExtractionProgress) => void,
+    ): Promise<number> => {
+      const slot = storedPack?.[role];
+      if (!slot) {
+        throw new Error('Upload eerst een los zangspoor of originele track.');
+      }
+      const base = ensurePackBase();
+      const extracted = await extractMelodyFromAudioBlob(
+        slot.blob,
+        base.title?.trim() || slot.fileName,
+        base.customBpm ?? 72,
+        onProgress,
+      );
+      const nextPack: StoredSongPack = {
+        ...base,
+        jsonSong: extracted,
+        melodySourceLabel:
+          role === 'vocal'
+            ? 'Geëxtraheerd uit los zangspoor (YIN)'
+            : 'Geëxtraheerd uit originele track (YIN)',
+      };
+      delete nextPack.midiFile;
+      setParsedMidi(null);
+      setMidiTracks([]);
+      await persistPack(nextPack);
+      if (sourceMode !== 'custom') {
+        setSourceMode('custom');
+        saveActiveSourceMode('custom');
+      }
+      return extracted.notes.length;
+    },
+    [storedPack, ensurePackBase, persistPack, sourceMode],
+  );
+
+  const handleUpdateCustomMetadata = useCallback(
+    (patch: { title?: string; customBpm?: number }) => {
+      const base = ensurePackBase();
+      const nextPack: StoredSongPack = {
+        ...base,
+        ...patch,
+      };
+      setStoredPack(nextPack);
+      saveStoredSongPack(nextPack).catch(() => {});
+    },
+    [ensurePackBase],
+  );
+
+  const handleAddCustomSection = useCallback(
+    (name: string, startSec: number) => {
+      const base = ensurePackBase();
+      const currentList = base.customSections ?? activeSong.sections;
+      const filtered = currentList.filter((s) => Math.abs(s.start - startSec) > 0.35);
+      const nextSections = [...filtered, { name, start: Math.max(0, startSec) }].sort(
+        (a, b) => a.start - b.start,
+      );
+      const nextPack: StoredSongPack = {
+        ...base,
+        customSections: nextSections,
+      };
+      setStoredPack(nextPack);
+      saveStoredSongPack(nextPack).catch(() => {});
+      if (sourceMode !== 'custom') {
+        setSourceMode('custom');
+        saveActiveSourceMode('custom');
+      }
+    },
+    [ensurePackBase, activeSong.sections, sourceMode],
+  );
+
+  const handleDeleteCustomSection = useCallback(
+    (index: number) => {
+      const base = ensurePackBase();
+      const currentList = base.customSections ?? activeSong.sections;
+      const nextSections = currentList.filter((_, i) => i !== index);
+      const nextPack: StoredSongPack = {
+        ...base,
+        customSections: nextSections.length > 0 ? nextSections : [{ name: 'Start', start: 0 }],
+      };
+      setStoredPack(nextPack);
+      saveStoredSongPack(nextPack).catch(() => {});
+    },
+    [ensurePackBase, activeSong.sections],
+  );
+
+  const handleResetCustomSections = useCallback(() => {
+    if (!storedPack) return;
+    const nextPack = { ...storedPack };
+    delete nextPack.customSections;
+    setStoredPack(nextPack);
+    saveStoredSongPack(nextPack).catch(() => {});
+  }, [storedPack]);
+
+  const handleQuickMarkSection = useCallback(() => {
+    const existingCount = activeSong.sections.length;
+    const defaultLabels = ['Intro', 'Couplet 1', 'Refrein', 'Couplet 2', 'Brug', 'Slot'];
+    const label =
+      defaultLabels[existingCount] ?? `Sectie ${existingCount + 1}`;
+    handleAddCustomSection(label, Number(currentTimeRef.current.toFixed(2)));
+  }, [activeSong.sections.length, handleAddCustomSection]);
+
   const handleClearAllFiles = useCallback(async () => {
     playbackRef.current?.pause();
     playbackRef.current?.clearAllAudioTracks();
@@ -928,12 +1071,14 @@ export function App() {
           hasOriginal={hasOriginal}
           hasVocal={hasVocal}
           hasChords={Boolean(activeSong.chords && activeSong.chords.length > 0)}
+          isCustomMode={sourceMode === 'custom'}
           onTogglePlay={handleTogglePlay}
           onRestart={handleRestart}
           onStepBack={handleStepBack}
           onSeek={handleSeek}
           onJumpToSection={handleJumpToSection}
           onToggleSectionLoop={handleToggleSectionLoop}
+          onQuickMarkSection={handleQuickMarkSection}
           onClearLoop={() => setLoop({ enabled: false, start: 0, end: 0 })}
           onUpdateMixer={(patch) => setMixer((prev) => ({ ...prev, ...patch }))}
           onUpdateCalibration={(patch) =>
@@ -966,11 +1111,13 @@ export function App() {
         sourceMode={sourceMode}
         onSwitchSourceMode={handleSwitchSourceMode}
         activeSong={activeSong}
+        currentTime={uiTime}
         storedPack={storedPack}
         midiTracks={midiTracks}
         onUploadAudio={handleUploadAudio}
         onDeleteAudio={handleDeleteAudio}
         onUpdateAudioOffset={handleUpdateAudioOffset}
+        onExtractMelodyFromAudio={handleExtractMelodyFromAudio}
         onUploadMidi={handleUploadMidi}
         onDeleteMidi={handleDeleteMidi}
         onSelectMidiTrack={handleSelectMidiTrack}
@@ -978,8 +1125,13 @@ export function App() {
         onImportJsonText={handleImportJsonText}
         onDeleteJsonSong={handleDeleteJsonSong}
         onUploadLrc={handleUploadLrc}
+        onPasteLrcText={handlePasteLrcText}
         onDeleteLrc={handleDeleteLrc}
         onUpdateLrcOffset={handleUpdateLrcOffset}
+        onUpdateCustomMetadata={handleUpdateCustomMetadata}
+        onAddCustomSection={handleAddCustomSection}
+        onDeleteCustomSection={handleDeleteCustomSection}
+        onResetCustomSections={handleResetCustomSections}
         onClearAllFiles={handleClearAllFiles}
       />
 

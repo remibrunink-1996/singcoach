@@ -91,6 +91,8 @@ export interface StoredSongPack {
   id: 'custom-pack';
   updatedAt: number;
   title?: string;
+  customBpm?: number;
+  customSections?: SongSection[];
   instrumental?: StoredAudioTrack;
   original?: StoredAudioTrack;
   vocal?: StoredAudioTrack;
@@ -102,6 +104,7 @@ export interface StoredSongPack {
     offsetMs: number;
   };
   jsonSong?: SongData;
+  melodySourceLabel?: string;
   lrcFile?: {
     fileName: string;
     content: string;

@@ -1,22 +1,28 @@
 import React, { useState } from 'react';
 import {
+  BookmarkPlus,
+  CheckCircle2,
   Download,
   FileAudio,
   FileJson,
   FileMusic,
   FileText,
+  Loader2,
   ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
+  Wand2,
   X,
 } from 'lucide-react';
-import { formatFileSize, midiToNoteName } from '../audio/musicTheory';
+import { formatFileSize, formatTime, midiToNoteName } from '../audio/musicTheory';
+import type { ExtractionProgress } from '../audio/vocalToNotes';
 import { triggerJsonDownload } from '../parsers/jsonSongSchema';
 import type {
   AudioTrackRole,
   MidiTrackSummary,
   SongData,
+  SongSection,
   StoredSongPack,
 } from '../types/singcoach';
 
@@ -26,11 +32,16 @@ interface SongPackModalProps {
   sourceMode: 'demo' | 'custom';
   onSwitchSourceMode: (mode: 'demo' | 'custom') => void;
   activeSong: SongData;
+  currentTime: number;
   storedPack: StoredSongPack | null;
   midiTracks: MidiTrackSummary[];
   onUploadAudio: (role: AudioTrackRole, file: File) => Promise<void>;
   onDeleteAudio: (role: AudioTrackRole) => Promise<void>;
   onUpdateAudioOffset: (role: AudioTrackRole, offsetMs: number) => void;
+  onExtractMelodyFromAudio: (
+    role: AudioTrackRole,
+    onProgress: (p: ExtractionProgress) => void,
+  ) => Promise<number>;
   onUploadMidi: (file: File) => Promise<void>;
   onDeleteMidi: () => Promise<void>;
   onSelectMidiTrack: (trackIndex: number) => void;
@@ -38,8 +49,13 @@ interface SongPackModalProps {
   onImportJsonText: (rawText: string) => Promise<void>;
   onDeleteJsonSong: () => Promise<void>;
   onUploadLrc: (file: File) => Promise<void>;
+  onPasteLrcText: (content: string) => Promise<void>;
   onDeleteLrc: () => Promise<void>;
   onUpdateLrcOffset: (offsetMs: number) => void;
+  onUpdateCustomMetadata: (patch: { title?: string; customBpm?: number }) => void;
+  onAddCustomSection: (name: string, startSec: number) => void;
+  onDeleteCustomSection: (index: number) => void;
+  onResetCustomSections: () => void;
   onClearAllFiles: () => Promise<void>;
 }
 
@@ -64,9 +80,19 @@ const AUDIO_SLOTS: Array<{
   {
     role: 'vocal',
     title: 'Los zangspoor (isolated vocal)',
-    subtitle: 'Met aparte volume-slider als subtiele houvast tijdens het inoefenen',
+    subtitle: 'Zacht bijmixen als houvast én direct doelnoten uit extraheren (geen MIDI nodig!)',
     optional: true,
   },
+];
+
+const QUICK_SECTION_NAMES = [
+  'Intro',
+  'Couplet 1',
+  'Pre-refrein',
+  'Refrein',
+  'Couplet 2',
+  'Brug',
+  'Slot',
 ];
 
 export const SongPackModal: React.FC<SongPackModalProps> = ({
@@ -75,11 +101,13 @@ export const SongPackModal: React.FC<SongPackModalProps> = ({
   sourceMode,
   onSwitchSourceMode,
   activeSong,
+  currentTime,
   storedPack,
   midiTracks,
   onUploadAudio,
   onDeleteAudio,
   onUpdateAudioOffset,
+  onExtractMelodyFromAudio,
   onUploadMidi,
   onDeleteMidi,
   onSelectMidiTrack,
@@ -87,14 +115,23 @@ export const SongPackModal: React.FC<SongPackModalProps> = ({
   onImportJsonText,
   onDeleteJsonSong,
   onUploadLrc,
+  onPasteLrcText,
   onDeleteLrc,
   onUpdateLrcOffset,
+  onUpdateCustomMetadata,
+  onAddCustomSection,
+  onDeleteCustomSection,
+  onResetCustomSections,
   onClearAllFiles,
 }) => {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [jsonDrawerOpen, setJsonDrawerOpen] = useState(false);
   const [jsonPasteValue, setJsonPasteValue] = useState('');
+  const [lrcPasteOpen, setLrcPasteOpen] = useState(false);
+  const [lrcPasteValue, setLrcPasteValue] = useState('');
+  const [newSectionName, setNewSectionName] = useState('');
+  const [extracting, setExtracting] = useState<ExtractionProgress | null>(null);
 
   if (!open) return null;
 
@@ -111,14 +148,57 @@ export const SongPackModal: React.FC<SongPackModalProps> = ({
     }
   };
 
+  const handleRunExtraction = async (role: AudioTrackRole) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setExtracting({ percent: 2, stage: 'Analyse starten…' });
+    try {
+      const noteCount = await onExtractMelodyFromAudio(role, (p) => setExtracting(p));
+      setStatusMessage(
+        `Klaar! ${noteCount} zangnoten automatisch gegenereerd uit je eigen audio en opgeslagen in IndexedDB.`,
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Kon geen zangmelodie uit deze audio halen.',
+      );
+    } finally {
+      setExtracting(null);
+    }
+  };
+
+  const handleInitBalladTemplate = () => {
+    onSwitchSourceMode('custom');
+    onUpdateCustomMetadata({
+      title: "She's the One — Robbie Williams",
+      customBpm: 69,
+    });
+    setStatusMessage(
+      'Sjabloon klaargezet (69 BPM). Laad hieronder je eigen MP3/WAV (en eventueel MIDI of klik op "Extraheer doelnoten uit zangspoor").',
+    );
+  };
+
   const hasAnyCustomFile = Boolean(
     storedPack?.instrumental ||
       storedPack?.original ||
       storedPack?.vocal ||
       storedPack?.midiFile ||
       storedPack?.jsonSong ||
-      storedPack?.lrcFile,
+      storedPack?.lrcFile ||
+      storedPack?.title ||
+      storedPack?.customSections,
   );
+
+  const hasAudio = Boolean(storedPack?.instrumental || storedPack?.original || storedPack?.vocal);
+  const hasNotes = Boolean(storedPack?.midiFile || storedPack?.jsonSong);
+  const hasLyrics = Boolean(storedPack?.lrcFile);
+  const extractableRole: AudioTrackRole | null = storedPack?.vocal
+    ? 'vocal'
+    : storedPack?.original
+      ? 'original'
+      : null;
+
+  const displayedSections: SongSection[] =
+    sourceMode === 'custom' ? activeSong.sections : storedPack?.customSections ?? [];
 
   return (
     <div
@@ -165,9 +245,7 @@ export const SongPackModal: React.FC<SongPackModalProps> = ({
             >
               <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#e6b86a]" />
               <div>
-                <div className="text-xs font-bold text-[#f4f2ed]">
-                  Demo-oefennummer
-                </div>
+                <div className="text-xs font-bold text-[#f4f2ed]">Demo-oefennummer</div>
                 <p className="mt-0.5 text-[11px] text-[#8d96a8]">
                   Avondlicht — rechtenvrije ballad met gidspiano, akkoorden en tekst.
                 </p>
@@ -186,14 +264,105 @@ export const SongPackModal: React.FC<SongPackModalProps> = ({
             >
               <FileMusic className="mt-0.5 h-4 w-4 shrink-0 text-[#34d399]" />
               <div>
-                <div className="text-xs font-bold text-[#f4f2ed]">
-                  Eigen nummerpakket
-                </div>
+                <div className="text-xs font-bold text-[#f4f2ed]">Eigen nummerpakket</div>
                 <p className="mt-0.5 text-[11px] text-[#8d96a8]">
-                  Laad je eigen MP3/WAV, MIDI (.mid), JSON-noten en .lrc-songtekst.
+                  Laad je eigen MP3/WAV, extraheer doelnoten direct uit zang of upload MIDI/LRC.
                 </p>
               </div>
             </button>
+          </div>
+
+          {/* Quick setup card for custom ballad (e.g. She's the One) */}
+          <div className="rounded-xl border border-[#283144] bg-[#11151e] p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-[#f4f2ed]">
+                  Eigen nummer instellen (bijv. She’s the One)
+                </div>
+                <p className="text-[11px] text-[#848d9f]">
+                  Zet titel & BPM klaar en vul aan met je eigen lokale audio. Zonder MIDI haalt SingCoach zelf de zangnoten uit je losse zangspoor.
+                </p>
+              </div>
+              <button
+                id="setup-shes-the-one-btn"
+                type="button"
+                onClick={handleInitBalladTemplate}
+                className="rounded-lg border border-[#e6b86a]/45 bg-[#e6b86a]/15 px-2.5 py-1.5 text-[11px] font-semibold text-[#e6b86a] hover:bg-[#e6b86a]/25 cursor-pointer"
+              >
+                Sjabloon: She’s the One (69 BPM)
+              </button>
+            </div>
+
+            <div className="grid gap-2.5 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="custom-song-title-input"
+                  className="block text-[10px] font-semibold uppercase tracking-wider text-[#7e8799] mb-1"
+                >
+                  Nummertitel
+                </label>
+                <input
+                  id="custom-song-title-input"
+                  type="text"
+                  value={storedPack?.title ?? ''}
+                  placeholder="bijv. She's the One — Robbie Williams"
+                  onChange={(e) => onUpdateCustomMetadata({ title: e.target.value })}
+                  className="w-full rounded-lg border border-[#283040] bg-[#161b26] px-2.5 py-1.5 text-xs text-[#f4f2ed] placeholder:text-[#5d6577] focus:border-[#e6b86a] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="custom-song-bpm-input"
+                  className="block text-[10px] font-semibold uppercase tracking-wider text-[#7e8799] mb-1"
+                >
+                  Tempo (BPM)
+                </label>
+                <input
+                  id="custom-song-bpm-input"
+                  type="number"
+                  min={40}
+                  max={220}
+                  value={storedPack?.customBpm ?? ''}
+                  placeholder="bijv. 69"
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    onUpdateCustomMetadata({
+                      customBpm: Number.isFinite(val) && val >= 40 && val <= 220 ? val : undefined,
+                    });
+                  }}
+                  className="w-full rounded-lg border border-[#283040] bg-[#161b26] px-2.5 py-1.5 font-mono text-xs text-[#f4f2ed] placeholder:text-[#5d6577] focus:border-[#e6b86a] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Progress checklist pills */}
+            <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
+              <span
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium ${
+                  hasAudio ? 'bg-[#34d399]/15 text-[#34d399]' : 'bg-[#1b202c] text-[#7e8799]'
+                }`}
+              >
+                <CheckCircle2 className="h-3 w-3" />
+                1. Audio {hasAudio ? 'geladen' : 'nog laden'}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium ${
+                  hasNotes ? 'bg-[#34d399]/15 text-[#34d399]' : 'bg-[#1b202c] text-[#7e8799]'
+                }`}
+              >
+                <CheckCircle2 className="h-3 w-3" />
+                2. Doelnoten {hasNotes ? 'klaar' : '(MIDI of uit zangspoor)'}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium ${
+                  hasLyrics ? 'bg-[#34d399]/15 text-[#34d399]' : 'bg-[#1b202c] text-[#7e8799]'
+                }`}
+              >
+                <CheckCircle2 className="h-3 w-3" />
+                3. Songtekst {hasLyrics ? 'gekoppeld' : '(optioneel)'}
+              </span>
+            </div>
           </div>
 
           {statusMessage && (
@@ -208,209 +377,10 @@ export const SongPackModal: React.FC<SongPackModalProps> = ({
             </div>
           )}
 
-          {/* Section 1: Target Melody (MIDI or JSON) */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[#cfd5e0]">
-                1. Zangmelodie / Doelnoten (MIDI of JSON)
-              </h3>
-              <button
-                type="button"
-                onClick={() => triggerJsonDownload(activeSong)}
-                className="flex items-center gap-1.5 rounded-lg border border-[#2a3140] bg-[#1b202c] px-2.5 py-1 text-[11px] font-semibold text-[#e6b86a] transition hover:border-[#e6b86a]/60 cursor-pointer"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Exporteer huidige melodie als JSON
-              </button>
-            </div>
-
-            {/* MIDI Upload Card */}
-            <div className="rounded-xl border border-[#242b3a] bg-[#101319] p-3.5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <FileMusic className="h-4 w-4 text-[#e6b86a] shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-[#f4f2ed]">
-                      MIDI-bestand (.mid)
-                    </div>
-                    <div className="truncate text-[11px] text-[#848d9f]">
-                      {storedPack?.midiFile
-                        ? `${storedPack.midiFile.fileName} (${formatFileSize(storedPack.midiFile.size)})`
-                        : 'Nog geen MIDI geladen — kies een .mid met het zangspoor'}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <label className="flex items-center gap-1.5 rounded-lg border border-[#e6b86a]/45 bg-[#e6b86a]/15 px-3 py-1.5 text-xs font-semibold text-[#f4f2ed] hover:bg-[#e6b86a]/25 cursor-pointer">
-                    <Upload className="h-3.5 w-3.5" />
-                    <span>{storedPack?.midiFile ? 'Vervangen' : 'MIDI laden'}</span>
-                    <input
-                      type="file"
-                      accept=".mid,.midi,audio/midi,audio/x-midi"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = '';
-                        if (file) {
-                          runAction(
-                            () => onUploadMidi(file),
-                            `MIDI "${file.name}" ingeladen en opgeslagen in IndexedDB.`,
-                          );
-                        }
-                      }}
-                    />
-                  </label>
-                  {storedPack?.midiFile && (
-                    <button
-                      type="button"
-                      onClick={() => runAction(onDeleteMidi, 'MIDI-bestand verwijderd.')}
-                      title="MIDI verwijderen"
-                      className="rounded-lg border border-[#2c3345] p-1.5 text-[#8d96a8] hover:border-[#f43f5e]/50 hover:text-[#f43f5e] cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* MIDI Track Selector & Offset */}
-              {storedPack?.midiFile && midiTracks.length > 0 && (
-                <div className="grid gap-3 border-t border-[#1e2431] pt-3 sm:grid-cols-2">
-                  <div>
-                    <label
-                      htmlFor="midi-track-select"
-                      className="block text-[11px] font-semibold text-[#9aa3b2] mb-1"
-                    >
-                      Kies zangspoor uit MIDI ({midiTracks.length} sporen)
-                    </label>
-                    <select
-                      id="midi-track-select"
-                      value={storedPack.midiFile.selectedTrackIndex}
-                      onChange={(e) => onSelectMidiTrack(Number(e.target.value))}
-                      className="w-full rounded-lg border border-[#2a3140] bg-[#181d27] px-2.5 py-1.5 text-xs text-[#f4f2ed]"
-                    >
-                      {midiTracks.map((t) => (
-                        <option key={t.index} value={t.index}>
-                          #{t.index + 1} {t.name} — {t.noteCount} noten ({midiToNoteName(t.minMidi)}–
-                          {midiToNoteName(t.maxMidi)})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between text-[11px] mb-1">
-                      <span className="font-semibold text-[#9aa3b2]">MIDI sync-offset</span>
-                      <span className="font-mono font-bold text-[#e6b86a]">
-                        {storedPack.midiFile.offsetMs > 0 ? '+' : ''}
-                        {storedPack.midiFile.offsetMs} ms
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-5000}
-                      max={5000}
-                      step={10}
-                      value={storedPack.midiFile.offsetMs}
-                      onChange={(e) => onUpdateMidiOffset(Number(e.target.value))}
-                      className="studio-slider w-full"
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* JSON Import Fallback Card */}
-            <div className="rounded-xl border border-[#242b3a] bg-[#101319] p-3.5 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <FileJson className="h-4 w-4 text-[#94a3b8] shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-[#f4f2ed]">
-                      JSON-melodie importeren (alternatief voor MIDI)
-                    </div>
-                    <div className="truncate text-[11px] text-[#848d9f]">
-                      {storedPack?.jsonSong
-                        ? `Geladen: "${storedPack.jsonSong.title}" (${storedPack.jsonSong.notes.length} noten)`
-                        : 'Schema: { title, bpm, offsetMs, sections, notes }'}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <label className="flex items-center gap-1.5 rounded-lg border border-[#2d3547] bg-[#191e2a] px-2.5 py-1.5 text-xs font-semibold text-[#d5dae3] hover:border-[#4b5670] cursor-pointer">
-                    <Upload className="h-3.5 w-3.5" />
-                    <span>JSON bestand</span>
-                    <input
-                      type="file"
-                      accept=".json,application/json"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = '';
-                        if (file) {
-                          runAction(async () => {
-                            const text = await file.text();
-                            await onImportJsonText(text);
-                          }, `JSON "${file.name}" geïmporteerd.`);
-                        }
-                      }}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setJsonDrawerOpen((v) => !v)}
-                    className="rounded-lg border border-[#2d3547] bg-[#191e2a] px-2.5 py-1.5 text-xs font-semibold text-[#d5dae3] hover:border-[#4b5670] cursor-pointer"
-                  >
-                    {jsonDrawerOpen ? 'Verberg plakveld' : 'Plak JSON'}
-                  </button>
-                  {storedPack?.jsonSong && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        runAction(onDeleteJsonSong, 'Geïmporteerde JSON-melodie verwijderd.')
-                      }
-                      title="JSON verwijderen"
-                      className="rounded-lg border border-[#2c3345] p-1.5 text-[#8d96a8] hover:border-[#f43f5e]/50 hover:text-[#f43f5e] cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {jsonDrawerOpen && (
-                <div className="space-y-2 border-t border-[#1e2431] pt-2.5">
-                  <textarea
-                    rows={4}
-                    value={jsonPasteValue}
-                    onChange={(e) => setJsonPasteValue(e.target.value)}
-                    placeholder='{"title":"Mijn Ballad","bpm":76,"offsetMs":0,"sections":[{"name":"Couplet 1","start":0}],"notes":[{"start":1.0,"duration":1.2,"midi":60,"lyric":"Hallo"}]}'
-                    className="w-full rounded-lg border border-[#2a3140] bg-[#151923] p-2.5 font-mono text-[11px] text-[#e2e5ec] focus:border-[#e6b86a] focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      runAction(async () => {
-                        await onImportJsonText(jsonPasteValue);
-                        setJsonDrawerOpen(false);
-                        setJsonPasteValue('');
-                      }, 'JSON-melodie geïmporteerd en opgeslagen.')
-                    }
-                    className="rounded-lg bg-[#e6b86a] px-3 py-1.5 text-xs font-bold text-[#0e1014] hover:bg-[#f0c77e] cursor-pointer"
-                  >
-                    JSON importeren
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Section 2: Audio Tracks + Per-Track Sync Offsets */}
+          {/* Section 1: Audio Tracks + Per-Track Sync Offsets */}
           <div className="space-y-2.5">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[#cfd5e0]">
-              2. Audiotracks & Sync-offset (optioneel — zonder MP3 speelt de gidspiano zelfstandig)
+              1. Audiotracks & Sync-offset (zonder MP3 speelt de gidspiano zelfstandig)
             </h3>
 
             {AUDIO_SLOTS.map((slot) => {
@@ -539,10 +509,349 @@ export const SongPackModal: React.FC<SongPackModalProps> = ({
             })}
           </div>
 
-          {/* Section 3: LRC Lyrics */}
+          {/* Section 2: Target Melody (Auto-Extract from Vocal, MIDI, or JSON) */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#cfd5e0]">
+                2. Zangmelodie / Doelnoten (Audio-extractie, MIDI of JSON)
+              </h3>
+              <button
+                type="button"
+                onClick={() => triggerJsonDownload(activeSong)}
+                className="flex items-center gap-1.5 rounded-lg border border-[#2a3140] bg-[#1b202c] px-2.5 py-1 text-[11px] font-semibold text-[#e6b86a] transition hover:border-[#e6b86a]/60 cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Exporteer huidige melodie als JSON
+              </button>
+            </div>
+
+            {/* Client-side Vocal-to-Notes Extraction Card */}
+            <div className="rounded-xl border border-[#34d399]/30 bg-[#101817] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Wand2 className="mt-0.5 h-4 w-4 text-[#34d399] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#f4f2ed]">
+                      Geen MIDI? Extraheer doelnoten direct uit je eigen zangspoor
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-[#98a8a3]">
+                      SingCoach analyseert je geladen{' '}
+                      <strong className="text-[#d1fae5]">losse zangspoor</strong> (of originele track) 100% lokaal met YIN en maakt automatisch alle doelnoten aan.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  id="extract-melody-btn"
+                  type="button"
+                  disabled={!extractableRole || Boolean(extracting)}
+                  onClick={() => extractableRole && handleRunExtraction(extractableRole)}
+                  className="flex items-center gap-1.5 rounded-xl bg-[#34d399] px-3.5 py-2 text-xs font-bold text-[#0e1014] transition hover:bg-[#4ade80] disabled:opacity-40 cursor-pointer shrink-0"
+                >
+                  {extracting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Wand2 className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {extracting
+                      ? `${extracting.percent}%`
+                      : storedPack?.vocal
+                        ? 'Extraheer uit zangspoor'
+                        : storedPack?.original
+                          ? 'Extraheer uit origineel'
+                          : 'Laad eerst zangspoor'}
+                  </span>
+                </button>
+              </div>
+
+              {extracting && (
+                <div className="space-y-1">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1a2623]">
+                    <div
+                      className="h-full bg-[#34d399] transition-all duration-150"
+                      style={{ width: `${extracting.percent}%` }}
+                    />
+                  </div>
+                  <div className="text-[11px] text-[#a7f3d0]">{extracting.stage}</div>
+                </div>
+              )}
+            </div>
+
+            {/* MIDI Upload Card */}
+            <div className="rounded-xl border border-[#242b3a] bg-[#101319] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <FileMusic className="h-4 w-4 text-[#e6b86a] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#f4f2ed]">MIDI-bestand (.mid)</div>
+                    <div className="truncate text-[11px] text-[#848d9f]">
+                      {storedPack?.midiFile
+                        ? `${storedPack.midiFile.fileName} (${formatFileSize(storedPack.midiFile.size)})`
+                        : 'Optioneel: upload een .mid-bestand met een los zangspoor'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label className="flex items-center gap-1.5 rounded-lg border border-[#e6b86a]/45 bg-[#e6b86a]/15 px-3 py-1.5 text-xs font-semibold text-[#f4f2ed] hover:bg-[#e6b86a]/25 cursor-pointer">
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>{storedPack?.midiFile ? 'Vervangen' : 'MIDI laden'}</span>
+                    <input
+                      type="file"
+                      accept=".mid,.midi,audio/midi,audio/x-midi"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) {
+                          runAction(
+                            () => onUploadMidi(file),
+                            `MIDI "${file.name}" ingeladen en opgeslagen in IndexedDB.`,
+                          );
+                        }
+                      }}
+                    />
+                  </label>
+                  {storedPack?.midiFile && (
+                    <button
+                      type="button"
+                      onClick={() => runAction(onDeleteMidi, 'MIDI-bestand verwijderd.')}
+                      title="MIDI verwijderen"
+                      className="rounded-lg border border-[#2c3345] p-1.5 text-[#8d96a8] hover:border-[#f43f5e]/50 hover:text-[#f43f5e] cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {storedPack?.midiFile && midiTracks.length > 0 && (
+                <div className="grid gap-3 border-t border-[#1e2431] pt-3 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="midi-track-select"
+                      className="block text-[11px] font-semibold text-[#9aa3b2] mb-1"
+                    >
+                      Kies zangspoor uit MIDI ({midiTracks.length} sporen)
+                    </label>
+                    <select
+                      id="midi-track-select"
+                      value={storedPack.midiFile.selectedTrackIndex}
+                      onChange={(e) => onSelectMidiTrack(Number(e.target.value))}
+                      className="w-full rounded-lg border border-[#2a3140] bg-[#181d27] px-2.5 py-1.5 text-xs text-[#f4f2ed]"
+                    >
+                      {midiTracks.map((t) => (
+                        <option key={t.index} value={t.index}>
+                          #{t.index + 1} {t.name} — {t.noteCount} noten ({midiToNoteName(t.minMidi)}–
+                          {midiToNoteName(t.maxMidi)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] mb-1">
+                      <span className="font-semibold text-[#9aa3b2]">MIDI sync-offset</span>
+                      <span className="font-mono font-bold text-[#e6b86a]">
+                        {storedPack.midiFile.offsetMs > 0 ? '+' : ''}
+                        {storedPack.midiFile.offsetMs} ms
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-5000}
+                      max={5000}
+                      step={10}
+                      value={storedPack.midiFile.offsetMs}
+                      onChange={(e) => onUpdateMidiOffset(Number(e.target.value))}
+                      className="studio-slider w-full"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* JSON Import Fallback Card */}
+            <div className="rounded-xl border border-[#242b3a] bg-[#101319] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <FileJson className="h-4 w-4 text-[#94a3b8] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#f4f2ed]">
+                      JSON-melodie / geëxtraheerde noten
+                    </div>
+                    <div className="truncate text-[11px] text-[#848d9f]">
+                      {storedPack?.jsonSong
+                        ? `${storedPack.melodySourceLabel || 'Geladen'}: "${storedPack.jsonSong.title}" (${storedPack.jsonSong.notes.length} noten)`
+                        : 'Schema: { title, bpm, offsetMs, sections, notes }'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label className="flex items-center gap-1.5 rounded-lg border border-[#2d3547] bg-[#191e2a] px-2.5 py-1.5 text-xs font-semibold text-[#d5dae3] hover:border-[#4b5670] cursor-pointer">
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>JSON bestand</span>
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) {
+                          runAction(async () => {
+                            const text = await file.text();
+                            await onImportJsonText(text);
+                          }, `JSON "${file.name}" geïmporteerd.`);
+                        }
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setJsonDrawerOpen((v) => !v)}
+                    className="rounded-lg border border-[#2d3547] bg-[#191e2a] px-2.5 py-1.5 text-xs font-semibold text-[#d5dae3] hover:border-[#4b5670] cursor-pointer"
+                  >
+                    {jsonDrawerOpen ? 'Verberg plakveld' : 'Plak JSON'}
+                  </button>
+                  {storedPack?.jsonSong && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runAction(onDeleteJsonSong, 'Opgeslagen JSON/geëxtraheerde melodie verwijderd.')
+                      }
+                      title="Melodie verwijderen"
+                      className="rounded-lg border border-[#2c3345] p-1.5 text-[#8d96a8] hover:border-[#f43f5e]/50 hover:text-[#f43f5e] cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {jsonDrawerOpen && (
+                <div className="space-y-2 border-t border-[#1e2431] pt-2.5">
+                  <textarea
+                    rows={4}
+                    value={jsonPasteValue}
+                    onChange={(e) => setJsonPasteValue(e.target.value)}
+                    placeholder='{"title":"Mijn Ballad","bpm":69,"offsetMs":0,"sections":[{"name":"Couplet 1","start":0}],"notes":[{"start":1.0,"duration":1.2,"midi":60,"lyric":"Hallo"}]}'
+                    className="w-full rounded-lg border border-[#2a3140] bg-[#151923] p-2.5 font-mono text-[11px] text-[#e2e5ec] focus:border-[#e6b86a] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      runAction(async () => {
+                        await onImportJsonText(jsonPasteValue);
+                        setJsonDrawerOpen(false);
+                        setJsonPasteValue('');
+                      }, 'JSON-melodie geïmporteerd en opgeslagen.')
+                    }
+                    className="rounded-lg bg-[#e6b86a] px-3 py-1.5 text-xs font-bold text-[#0e1014] hover:bg-[#f0c77e] cursor-pointer"
+                  >
+                    JSON importeren
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Section 3: Custom Sections Editor (for targeted loops!) */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#cfd5e0]">
+                3. Oefensecties markeren (voor gerichte loops per couplet / refrein)
+              </h3>
+              {storedPack?.customSections && (
+                <button
+                  type="button"
+                  onClick={onResetCustomSections}
+                  className="text-[11px] text-[#8d96a8] underline underline-offset-2 hover:text-[#f4f2ed] cursor-pointer"
+                >
+                  Reset naar automatisch
+                </button>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-[#242b3a] bg-[#101319] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-[#8d96a8] mr-1">
+                  Markeer op huidige tijd ({formatTime(currentTime)}):
+                </span>
+                {QUICK_SECTION_NAMES.map((label) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => {
+                      onAddCustomSection(label, Number(currentTime.toFixed(2)));
+                      setStatusMessage(`Sectie "${label}" toegevoegd op ${formatTime(currentTime)}.`);
+                    }}
+                    className="rounded-md border border-[#2a3140] bg-[#181d27] px-2 py-1 text-[11px] font-medium text-[#cfd5e0] hover:border-[#e6b86a]/60 hover:text-[#e6b86a] cursor-pointer"
+                  >
+                    + {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={newSectionName}
+                  onChange={(e) => setNewSectionName(e.target.value)}
+                  placeholder="Of eigen sectienaam (bijv. Hoge uithaal)…"
+                  className="flex-1 rounded-lg border border-[#283040] bg-[#161b26] px-2.5 py-1.5 text-xs text-[#f4f2ed] placeholder:text-[#5d6577] focus:border-[#e6b86a] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!newSectionName.trim()}
+                  onClick={() => {
+                    const name = newSectionName.trim();
+                    if (!name) return;
+                    onAddCustomSection(name, Number(currentTime.toFixed(2)));
+                    setNewSectionName('');
+                    setStatusMessage(`Sectie "${name}" toegevoegd op ${formatTime(currentTime)}.`);
+                  }}
+                  className="flex items-center gap-1.5 rounded-lg border border-[#e6b86a]/45 bg-[#e6b86a]/15 px-3 py-1.5 text-xs font-semibold text-[#f4f2ed] hover:bg-[#e6b86a]/25 disabled:opacity-40 cursor-pointer"
+                >
+                  <BookmarkPlus className="h-3.5 w-3.5 text-[#e6b86a]" />
+                  Toevoegen
+                </button>
+              </div>
+
+              {displayedSections.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 border-t border-[#1e2431] pt-2.5">
+                  {displayedSections.map((sec, idx) => (
+                    <span
+                      key={`${sec.name}-${sec.start}-${idx}`}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#262d3d] bg-[#171c26] px-2.5 py-1 text-xs text-[#e2e5ec]"
+                    >
+                      <span className="font-semibold">{sec.name}</span>
+                      <span className="font-mono text-[10px] text-[#e6b86a]">
+                        {formatTime(sec.start)}
+                      </span>
+                      {sourceMode === 'custom' && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteCustomSection(idx)}
+                          title="Sectie verwijderen"
+                          className="text-[#7e8799] hover:text-[#f43f5e] cursor-pointer"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Section 4: LRC Lyrics */}
           <div className="space-y-2.5">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[#cfd5e0]">
-              3. Gesynchroniseerde songtekst (.lrc — optioneel)
+              4. Gesynchroniseerde songtekst (.lrc — upload of plak)
             </h3>
             <div className="rounded-xl border border-[#242b3a] bg-[#101319] p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -553,9 +862,7 @@ export const SongPackModal: React.FC<SongPackModalProps> = ({
                     }`}
                   />
                   <div className="min-w-0">
-                    <div className="text-xs font-bold text-[#f4f2ed]">
-                      LRC-songtekstbestand
-                    </div>
+                    <div className="text-xs font-bold text-[#f4f2ed]">LRC-songtekst</div>
                     <div className="truncate text-[11px] text-[#848d9f]">
                       {storedPack?.lrcFile
                         ? `${storedPack.lrcFile.fileName}`
@@ -584,6 +891,13 @@ export const SongPackModal: React.FC<SongPackModalProps> = ({
                       }}
                     />
                   </label>
+                  <button
+                    type="button"
+                    onClick={() => setLrcPasteOpen((v) => !v)}
+                    className="rounded-lg border border-[#2d3547] bg-[#191e2a] px-2.5 py-1.5 text-xs font-semibold text-[#d5dae3] hover:border-[#4b5670] cursor-pointer"
+                  >
+                    {lrcPasteOpen ? 'Verberg' : 'Plak LRC'}
+                  </button>
                   {storedPack?.lrcFile && (
                     <button
                       type="button"
@@ -596,6 +910,31 @@ export const SongPackModal: React.FC<SongPackModalProps> = ({
                   )}
                 </div>
               </div>
+
+              {lrcPasteOpen && (
+                <div className="space-y-2 border-t border-[#1e2431] pt-2.5">
+                  <textarea
+                    rows={4}
+                    value={lrcPasteValue}
+                    onChange={(e) => setLrcPasteValue(e.target.value)}
+                    placeholder={`[00:12.40] Eerste regel van jouw songtekst\n[00:18.90] Tweede regel van jouw songtekst`}
+                    className="w-full rounded-lg border border-[#2a3140] bg-[#151923] p-2.5 font-mono text-[11px] text-[#e2e5ec] focus:border-[#e6b86a] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      runAction(async () => {
+                        await onPasteLrcText(lrcPasteValue);
+                        setLrcPasteOpen(false);
+                        setLrcPasteValue('');
+                      }, 'Geplakte LRC-songtekst gekoppeld en opgeslagen.')
+                    }
+                    className="rounded-lg bg-[#e6b86a] px-3 py-1.5 text-xs font-bold text-[#0e1014] hover:bg-[#f0c77e] cursor-pointer"
+                  >
+                    LRC opslaan
+                  </button>
+                </div>
+              )}
 
               {storedPack?.lrcFile && (
                 <div className="border-t border-[#1e2431] pt-2.5">
