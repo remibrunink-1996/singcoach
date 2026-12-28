@@ -1,0 +1,33 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Lokale eigen media (MP3/WAV/M4A/MIDI/LRC) — nooit committen i.v.m. auteursrecht
+local-media/
+*.mp3
+*.wav
+*.m4a
+*.mid
+*.midi
+*.lrc
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
