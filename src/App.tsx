@@ -875,22 +875,28 @@ export function App() {
           'Geen geldige LRC-tijdstempels gevonden (bijv. [00:15.20] Songtekstregel).',
         );
       }
-      const base = ensurePackBase();
-      const nextPack: StoredSongPack = {
-        ...base,
-        lrcFile: {
-          fileName: 'Geplakte songtekst (.lrc)',
-          content,
-          offsetMs: base.lrcFile?.offsetMs ?? 0,
-        },
-      };
-      await persistPack(nextPack);
+      setStoredPack((prev) => {
+        const base: StoredSongPack = prev ?? {
+          id: 'custom-pack',
+          updatedAt: Date.now(),
+        };
+        const nextPack: StoredSongPack = {
+          ...base,
+          lrcFile: {
+            fileName: 'Geplakte songtekst (.lrc)',
+            content,
+            offsetMs: base.lrcFile?.offsetMs ?? 0,
+          },
+        };
+        saveStoredSongPack(nextPack).catch(() => {});
+        return nextPack;
+      });
       if (sourceMode !== 'custom') {
         setSourceMode('custom');
         saveActiveSourceMode('custom');
       }
     },
-    [ensurePackBase, persistPack, sourceMode],
+    [sourceMode],
   );
 
   const handleExtractMelodyFromAudio = useCallback(
@@ -931,16 +937,21 @@ export function App() {
   );
 
   const handleUpdateCustomMetadata = useCallback(
-    (patch: { title?: string; customBpm?: number }) => {
-      const base = ensurePackBase();
-      const nextPack: StoredSongPack = {
-        ...base,
-        ...patch,
-      };
-      setStoredPack(nextPack);
-      saveStoredSongPack(nextPack).catch(() => {});
+    (patch: { title?: string; customBpm?: number; customSections?: SongSection[] }) => {
+      setStoredPack((prev) => {
+        const base: StoredSongPack = prev ?? {
+          id: 'custom-pack',
+          updatedAt: Date.now(),
+        };
+        const nextPack: StoredSongPack = {
+          ...base,
+          ...patch,
+        };
+        saveStoredSongPack(nextPack).catch(() => {});
+        return nextPack;
+      });
     },
-    [ensurePackBase],
+    [],
   );
 
   const handleAddCustomSection = useCallback(

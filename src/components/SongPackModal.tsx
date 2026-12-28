@@ -17,6 +17,13 @@ import {
 } from 'lucide-react';
 import { formatFileSize, formatTime, midiToNoteName } from '../audio/musicTheory';
 import type { ExtractionProgress } from '../audio/vocalToNotes';
+import {
+  buildShesTheOneLrcFromPlainLyrics,
+  SHES_THE_ONE_SECTIONS,
+  SHES_THE_ONE_TEMPLATE_GROUPS,
+  SHES_THE_ONE_TIMESTAMPS,
+  triggerLrcDownload,
+} from '../data/shesTheOneTemplate';
 import { triggerJsonDownload } from '../parsers/jsonSongSchema';
 import type {
   AudioTrackRole,
@@ -52,7 +59,11 @@ interface SongPackModalProps {
   onPasteLrcText: (content: string) => Promise<void>;
   onDeleteLrc: () => Promise<void>;
   onUpdateLrcOffset: (offsetMs: number) => void;
-  onUpdateCustomMetadata: (patch: { title?: string; customBpm?: number }) => void;
+  onUpdateCustomMetadata: (patch: {
+    title?: string;
+    customBpm?: number;
+    customSections?: SongSection[];
+  }) => void;
   onAddCustomSection: (name: string, startSec: number) => void;
   onDeleteCustomSection: (index: number) => void;
   onResetCustomSections: () => void;
@@ -130,10 +141,17 @@ export const SongPackModal: React.FC<SongPackModalProps> = ({
   const [jsonPasteValue, setJsonPasteValue] = useState('');
   const [lrcPasteOpen, setLrcPasteOpen] = useState(false);
   const [lrcPasteValue, setLrcPasteValue] = useState('');
+  const [plainLyricsOpen, setPlainLyricsOpen] = useState(false);
+  const [plainLyricsValue, setPlainLyricsValue] = useState('');
   const [newSectionName, setNewSectionName] = useState('');
   const [extracting, setExtracting] = useState<ExtractionProgress | null>(null);
 
   if (!open) return null;
+
+  const plainLineCount = plainLyricsValue
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0).length;
 
   const runAction = async (fn: () => Promise<void>, successText: string) => {
     setErrorMessage(null);
@@ -171,9 +189,14 @@ export const SongPackModal: React.FC<SongPackModalProps> = ({
     onUpdateCustomMetadata({
       title: "She's the One — Robbie Williams",
       customBpm: 69,
+      customSections: SHES_THE_ONE_SECTIONS,
     });
+    if (!storedPack?.lrcFile) {
+      setPlainLyricsOpen(true);
+      setLrcPasteOpen(false);
+    }
     setStatusMessage(
-      'Sjabloon klaargezet (69 BPM). Laad hieronder je eigen MP3/WAV (en eventueel MIDI of klik op "Extraheer doelnoten uit zangspoor").',
+      'Sjabloon klaargezet (69 BPM + alle 8 secties van Intro t/m Outro). Laad je eigen audio en koppel onderaan je losse songtekst (44 regels) aan de tijdstempels.',
     );
   };
 
@@ -871,7 +894,22 @@ export const SongPackModal: React.FC<SongPackModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    id="open-plain-lyrics-pairing-btn"
+                    type="button"
+                    onClick={() => {
+                      setPlainLyricsOpen((v) => !v);
+                      setLrcPasteOpen(false);
+                    }}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                      plainLyricsOpen
+                        ? 'border-[#34d399] bg-[#34d399]/18 text-[#34d399]'
+                        : 'border-[#34d399]/45 bg-[#34d399]/12 text-[#a7f3d0] hover:bg-[#34d399]/20'
+                    }`}
+                  >
+                    Koppel tekst ({SHES_THE_ONE_TIMESTAMPS.length} tijdstempels)
+                  </button>
                   <label className="flex items-center gap-1.5 rounded-lg border border-[#2d3547] bg-[#191e2a] px-3 py-1.5 text-xs font-semibold text-[#f4f2ed] hover:border-[#e6b86a]/60 cursor-pointer">
                     <Upload className="h-3.5 w-3.5" />
                     <span>{storedPack?.lrcFile ? 'Vervangen' : '.lrc laden'}</span>
@@ -893,7 +931,10 @@ export const SongPackModal: React.FC<SongPackModalProps> = ({
                   </label>
                   <button
                     type="button"
-                    onClick={() => setLrcPasteOpen((v) => !v)}
+                    onClick={() => {
+                      setLrcPasteOpen((v) => !v);
+                      setPlainLyricsOpen(false);
+                    }}
                     className="rounded-lg border border-[#2d3547] bg-[#191e2a] px-2.5 py-1.5 text-xs font-semibold text-[#d5dae3] hover:border-[#4b5670] cursor-pointer"
                   >
                     {lrcPasteOpen ? 'Verberg' : 'Plak LRC'}
@@ -910,6 +951,132 @@ export const SongPackModal: React.FC<SongPackModalProps> = ({
                   )}
                 </div>
               </div>
+
+              {plainLyricsOpen && (
+                <div className="space-y-2.5 border-t border-[#1e2431] pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-[#f4f2ed]">
+                        She’s the One — Automatisch koppelen aan {SHES_THE_ONE_TIMESTAMPS.length}{' '}
+                        tijdstempels
+                      </div>
+                      <p className="text-[11px] text-[#848d9f]">
+                        Plak je eigen losse songtekst (1 regel per regel, lege regels worden overgeslagen) of laad jouw <code className="text-[#cfd5e0]">lyrics.txt</code>.
+                      </p>
+                    </div>
+                    <label className="flex items-center gap-1.5 rounded-lg border border-[#2d3547] bg-[#191e2a] px-2.5 py-1.5 text-[11px] font-semibold text-[#f4f2ed] hover:border-[#34d399]/60 cursor-pointer">
+                      <Upload className="h-3 w-3 text-[#34d399]" />
+                      <span>Laad lyrics.txt</span>
+                      <input
+                        type="file"
+                        accept=".txt,text/plain"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (file) {
+                            const text = await file.text();
+                            setPlainLyricsValue(text);
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+
+                  {/* Section structure reference chips */}
+                  <div className="flex flex-wrap gap-1 text-[10px] text-[#9aa3b2]">
+                    {SHES_THE_ONE_TEMPLATE_GROUPS.map((g) => (
+                      <span
+                        key={g.sectionName}
+                        className="rounded border border-[#232a38] bg-[#141923] px-1.5 py-0.5"
+                      >
+                        {g.sectionName}:{' '}
+                        <strong className="text-[#e6b86a]">{g.timestamps.length}</strong>
+                      </span>
+                    ))}
+                  </div>
+
+                  <textarea
+                    id="plain-lyrics-textarea"
+                    rows={6}
+                    value={plainLyricsValue}
+                    onChange={(e) => setPlainLyricsValue(e.target.value)}
+                    placeholder={`Plak hier de ${SHES_THE_ONE_TIMESTAMPS.length} losse regels van jouw songtekst (zonder tijdstempels)…\nRegel 1 wordt gekoppeld aan [00:21.00]\nRegel 2 wordt gekoppeld aan [00:26.00]`}
+                    className="w-full rounded-lg border border-[#2a3140] bg-[#151923] p-2.5 font-sans text-xs text-[#e2e5ec] placeholder:text-[#5d6577] focus:border-[#34d399] focus:outline-none"
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className={`font-mono text-xs font-semibold ${
+                        plainLineCount === SHES_THE_ONE_TIMESTAMPS.length
+                          ? 'text-[#34d399]'
+                          : plainLineCount > 0
+                            ? 'text-[#f59e0b]'
+                            : 'text-[#7e8799]'
+                      }`}
+                    >
+                      {plainLineCount} / {SHES_THE_ONE_TIMESTAMPS.length} tekstregels
+                      {plainLineCount > 0 && plainLineCount !== SHES_THE_ONE_TIMESTAMPS.length
+                        ? ' (aantal wijkt af, koppelt het minimum)'
+                        : plainLineCount === SHES_THE_ONE_TIMESTAMPS.length
+                          ? ' — exacte match!'
+                          : ''}
+                    </span>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={plainLineCount === 0}
+                        onClick={() => {
+                          setErrorMessage(null);
+                          try {
+                            const res = buildShesTheOneLrcFromPlainLyrics(plainLyricsValue);
+                            triggerLrcDownload(res.lrcContent, 'shes-the-one.lrc');
+                            setStatusMessage(
+                              res.mismatchWarning ??
+                                `shes-the-one.lrc gedownload (${res.pairedCount} regels).`,
+                            );
+                          } catch (err) {
+                            setErrorMessage(
+                              err instanceof Error ? err.message : 'Kon LRC niet aanmaken.',
+                            );
+                          }
+                        }}
+                        className="flex items-center gap-1.5 rounded-lg border border-[#2d3547] bg-[#191e2a] px-3 py-1.5 text-xs font-semibold text-[#d5dae3] hover:border-[#e6b86a]/60 disabled:opacity-40 cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5 text-[#e6b86a]" />
+                        Download .lrc
+                      </button>
+
+                      <button
+                        id="apply-plain-lyrics-btn"
+                        type="button"
+                        disabled={plainLineCount === 0}
+                        onClick={() =>
+                          runAction(async () => {
+                            const res = buildShesTheOneLrcFromPlainLyrics(plainLyricsValue);
+                            await onPasteLrcText(res.lrcContent);
+                            onUpdateCustomMetadata({
+                              title: storedPack?.title?.trim() || "She's the One — Robbie Williams",
+                              customBpm: storedPack?.customBpm ?? 69,
+                              customSections: SHES_THE_ONE_SECTIONS,
+                            });
+                            setPlainLyricsOpen(false);
+                            if (res.mismatchWarning) {
+                              setStatusMessage(
+                                `${res.mismatchWarning} Opgeslagen in SingCoach (lokaal in IndexedDB).`,
+                              );
+                            }
+                          }, `Klaar! ${Math.min(plainLineCount, SHES_THE_ONE_TIMESTAMPS.length)} regels gekoppeld aan de tijdstempels en opgeslagen in SingCoach.`)
+                        }
+                        className="rounded-lg bg-[#34d399] px-3.5 py-1.5 text-xs font-bold text-[#0e1014] hover:bg-[#4ade80] disabled:opacity-40 cursor-pointer"
+                      >
+                        Koppel & sla op in SingCoach
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {lrcPasteOpen && (
                 <div className="space-y-2 border-t border-[#1e2431] pt-2.5">

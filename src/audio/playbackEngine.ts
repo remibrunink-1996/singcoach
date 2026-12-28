@@ -263,6 +263,13 @@ export class PlaybackEngine {
       }
     }
 
+    if (this.song?.sections && this.song.sections.length > 0) {
+      const lastSectionStart = this.song.sections[this.song.sections.length - 1].start;
+      if (lastSectionStart + 50 > maxDur) {
+        maxDur = lastSectionStart + 50;
+      }
+    }
+
     Object.values(this.tracks).forEach((slot) => {
       if (slot && slot.duration > maxDur) {
         maxDur = slot.duration;
